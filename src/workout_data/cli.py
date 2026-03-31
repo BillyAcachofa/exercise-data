@@ -8,7 +8,7 @@ from pathlib import Path
 from workout_data.config import SCHEMA_PATH, get_db_path
 from workout_data.db import connect, initialize_schema
 from workout_data.hevy_text import HevyParseError, parse_workout, to_dict
-from workout_data.queries import exercise_history, list_workouts
+from workout_data.queries import exercise_history, list_workouts, workout_summary
 from workout_data.repository import import_hevy_text
 
 
@@ -46,6 +46,17 @@ def build_parser() -> argparse.ArgumentParser:
     workouts = subparsers.add_parser("list-workouts", help="List recent workouts")
     workouts.add_argument("--limit", type=int, default=10)
     workouts.set_defaults(func=cmd_list_workouts)
+
+    summary = subparsers.add_parser(
+        "workout-summary",
+        help="Show counts and total lifted volume for a workout",
+    )
+    summary.add_argument(
+        "--workout-id",
+        type=int,
+        help="Workout id to inspect; defaults to the most recent workout",
+    )
+    summary.set_defaults(func=cmd_workout_summary)
 
     history = subparsers.add_parser(
         "exercise-history",
@@ -124,8 +135,34 @@ def cmd_list_workouts(args: argparse.Namespace) -> int:
     for row in rows:
         print(
             f"{row['started_at']} | #{row['id']} | {row['title']} | "
-            f"{row['exercise_count']} exercises | {row['set_count']} sets"
+            f"{row['exercise_count']} exercises | {row['set_count']} sets | "
+            f"{row['total_volume_kg']:.1f} kg volume"
         )
+    return 0
+
+
+def cmd_workout_summary(args: argparse.Namespace) -> int:
+    db_path = get_db_path(args.db)
+    with connect(db_path) as conn:
+        initialize_schema(conn, SCHEMA_PATH.read_text(encoding="utf-8"))
+        row = workout_summary(conn, args.workout_id)
+    if row is None:
+        target = f"workout #{args.workout_id}" if args.workout_id is not None else "any workouts"
+        print(f"No summary found for {target}.")
+        return 0
+    print(
+        json.dumps(
+            {
+                "workout_id": row["id"],
+                "title": row["title"],
+                "started_at": row["started_at"],
+                "exercise_count": row["exercise_count"],
+                "set_count": row["set_count"],
+                "total_volume_kg": row["total_volume_kg"],
+            },
+            indent=2,
+        )
+    )
     return 0
 
 

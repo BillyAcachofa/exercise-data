@@ -40,6 +40,18 @@ List the most recent workouts:
 python3 scripts/workout_data.py list-workouts
 ```
 
+Show the latest workout summary, including total lifted volume:
+
+```sh
+python3 scripts/workout_data.py workout-summary
+```
+
+Inspect a specific workout id:
+
+```sh
+python3 scripts/workout_data.py workout-summary --workout-id 1
+```
+
 Show all sets for a given exercise name:
 
 ```sh
