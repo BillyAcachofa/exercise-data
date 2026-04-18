@@ -77,6 +77,7 @@ def exercise_history(conn: sqlite3.Connection, exercise_name: str) -> list[sqlit
             w.title,
             we.display_name,
             es.set_number,
+            es.distance_km,
             es.weight_kg,
             es.reps,
             es.duration_seconds

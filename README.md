@@ -1,6 +1,7 @@
 # Workout Data
 
-Local SQLite tooling for importing and querying Hevy workout exports.
+Local SQLite tooling for importing and querying Hevy workout exports and FIT
+run files.
 
 The tracked repo holds schema, importer code, and docs. The live database file
 is kept outside the repo at `/workspace/data/workout-data/workouts.sqlite3` by
@@ -13,6 +14,7 @@ or bind-mounted elsewhere.
 - Hevy text parser contract: `docs/hevy_parser_contract.md`
 - CLI entrypoint: `python3 scripts/workout_data.py ...`
 - Default database path: `/workspace/data/workout-data/workouts.sqlite3`
+- Python dependencies: `python3 -m pip install -r requirements.txt`
 
 ## Quick start
 
@@ -33,6 +35,20 @@ Read from stdin instead of a file:
 ```sh
 pbpaste | python3 scripts/workout_data.py import-hevy-text --stdin
 ```
+
+Import a FIT run from a local file:
+
+```sh
+python3 scripts/workout_data.py import-fit --input path/to/run.fit
+```
+
+Import a FIT run directly from a URL:
+
+```sh
+python3 scripts/workout_data.py import-fit --url https://example.com/run.fit
+```
+
+Runs shorter than `250m` are skipped as likely accidental Runmeter noise and are not written to the database.
 
 List the most recent workouts:
 
@@ -58,13 +74,91 @@ Show all sets for a given exercise name:
 python3 scripts/workout_data.py exercise-history "Lat Pulldown"
 ```
 
+Check that your Hevy API key works:
+
+```sh
+export WORKOUT_DATA_HEVY_API_KEY="replace-me"
+python3 scripts/workout_data.py hevy-api user-info
+```
+
+Show the total number of workouts on the Hevy account:
+
+```sh
+python3 scripts/workout_data.py hevy-api workout-count
+```
+
+List the first page of workouts from Hevy:
+
+```sh
+python3 scripts/workout_data.py hevy-api list-workouts
+```
+
+Fetch one workout by Hevy workout id:
+
+```sh
+python3 scripts/workout_data.py hevy-api get-workout b459cba5-cd6d-463c-abd6-54f8eafcadcb
+```
+
+List workout events since a timestamp:
+
+```sh
+python3 scripts/workout_data.py hevy-api list-workout-events --since 2026-01-01T00:00:00Z
+```
+
+Run a full Hevy workout-history sync into the new API-backed tables:
+
+```sh
+python3 scripts/workout_data.py hevy-api sync-workouts --full --page-size 10
+```
+
+Run an incremental sync. If a prior sync exists, it uses the stored cursor; otherwise it falls back to a full sync:
+
+```sh
+python3 scripts/workout_data.py hevy-api sync-workouts --page-size 10
+```
+
+Force an incremental sync from a specific timestamp:
+
+```sh
+python3 scripts/workout_data.py hevy-api sync-workouts --since 2026-01-01T00:00:00Z --page-size 10
+```
+
+List the first page of Hevy exercise templates:
+
+```sh
+python3 scripts/workout_data.py hevy-api list-exercise-templates
+```
+
+Fetch the full exercise-template catalogue from Hevy:
+
+```sh
+python3 scripts/workout_data.py hevy-api list-exercise-templates --all --json
+```
+
+Inspect one Hevy exercise template by id:
+
+```sh
+python3 scripts/workout_data.py hevy-api get-exercise-template 05293BCA
+```
+
 Override the DB path with `WORKOUT_DATA_DB_PATH=/some/other/path.sqlite3` if
 you want to move storage later without changing the code.
 
 ## Notes
 
 - Imports are content-hash deduped at the raw text layer.
+- FIT imports are content-hash deduped at the raw file layer.
+- Hevy API commands read the key from `WORKOUT_DATA_HEVY_API_KEY` or
+  `HEVY_API_KEY` unless `--api-key` is passed.
+- The live Hevy API docs currently describe `api-key` header auth and endpoints
+  including `/v1/user/info`, `/v1/workouts`, `/v1/workouts/count`,
+  `/v1/workouts/events`, `/v1/workouts/{workoutId}`,
+  `/v1/exercise_templates`, and `/v1/exercise_templates/{exerciseTemplateId}`.
 - The importer currently implements the v1 text contract in
   `docs/hevy_parser_contract.md`.
+- Hevy API workout sync writes into parallel `hevy_api_*` tables so the older
+  text-import tables can be kept for verification and dropped later.
+- FIT v1 stores one run plus ordered GPS points, prioritising route, distance,
+  and timestamps rather than laps or sensor metrics.
 - JSON import is not implemented yet because there is no locked sample format in
   the repo; once you send a real file, we can add a second importer cleanly.

@@ -15,6 +15,9 @@ WEIGHTED_RE = re.compile(
 TIMED_RE = re.compile(
     r"^(?:(?P<minutes>\d+)min )?(?P<seconds>\d+)s$"
 )
+DISTANCE_TIMED_RE = re.compile(
+    r"^(?P<distance>\d+(?:\.\d+)?) km - (?:(?P<minutes>\d+)min )?(?P<seconds>\d+)s$"
+)
 URL_RE = re.compile(r"^https://hevy\.com/workout/\S+$")
 
 
@@ -25,6 +28,7 @@ class HevyParseError(ValueError):
 @dataclass(frozen=True)
 class ParsedSet:
     set_number: int
+    distance_km: float | None
     weight_kg: float | None
     reps: int | None
     duration_seconds: int | None
@@ -163,9 +167,22 @@ def _parse_set(line: str) -> ParsedSet:
     if weighted_match:
         return ParsedSet(
             set_number=set_number,
+            distance_km=None,
             weight_kg=float(weighted_match.group("weight")),
             reps=int(weighted_match.group("reps")),
             duration_seconds=None,
+        )
+
+    distance_timed_match = DISTANCE_TIMED_RE.match(payload)
+    if distance_timed_match:
+        minutes = int(distance_timed_match.group("minutes") or "0")
+        seconds = int(distance_timed_match.group("seconds"))
+        return ParsedSet(
+            set_number=set_number,
+            distance_km=float(distance_timed_match.group("distance")),
+            weight_kg=None,
+            reps=None,
+            duration_seconds=(minutes * 60) + seconds,
         )
 
     timed_match = TIMED_RE.match(payload)
@@ -174,6 +191,7 @@ def _parse_set(line: str) -> ParsedSet:
         seconds = int(timed_match.group("seconds"))
         return ParsedSet(
             set_number=set_number,
+            distance_km=None,
             weight_kg=None,
             reps=None,
             duration_seconds=(minutes * 60) + seconds,
@@ -220,6 +238,7 @@ def to_dict(parsed: ParsedWorkout) -> dict[str, Any]:
                 "sets": [
                     {
                         "set_number": item.set_number,
+                        "distance_km": item.distance_km,
                         "weight_kg": item.weight_kg,
                         "reps": item.reps,
                         "duration_seconds": item.duration_seconds,
