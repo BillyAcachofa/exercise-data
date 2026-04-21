@@ -103,13 +103,7 @@ class HevyClient:
                 page=page,
                 page_size=page_size,
             )
-            page_items = payload.get("events")
-            if not isinstance(page_items, list):
-                raise HevyApiError(
-                    "Unexpected Hevy API response for /v1/workouts/events: "
-                    "events was not a list."
-                )
-            items.extend(_coerce_object_list(page_items, path="/v1/workouts/events"))
+            items.extend(_extract_workout_events(payload))
             page_count = payload.get("page_count")
             if not isinstance(page_count, int) or page >= page_count:
                 break
@@ -220,3 +214,21 @@ def _coerce_object_list(payload: list[Any], *, path: str) -> list[dict[str, Any]
             )
         items.append(item)
     return items
+
+
+def _extract_workout_events(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    events = payload.get("events")
+    if isinstance(events, list):
+        return _coerce_object_list(events, path="/v1/workouts/events")
+
+    workouts = payload.get("workouts")
+    if isinstance(workouts, list):
+        normalized: list[dict[str, Any]] = []
+        for workout in _coerce_object_list(workouts, path="/v1/workouts/events.workouts"):
+            normalized.append({"type": "updated", "workout": workout})
+        return normalized
+
+    raise HevyApiError(
+        "Unexpected Hevy API response for /v1/workouts/events: "
+        "expected events or workouts list."
+    )

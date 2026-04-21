@@ -213,6 +213,49 @@ class HevyClientTest(unittest.TestCase):
             ],
         )
 
+    def test_iter_workout_events_accepts_empty_workouts_shape(self) -> None:
+        responses = [
+            FakeResponse(
+                {
+                    "page": 1,
+                    "page_count": 1,
+                    "workouts": [],
+                }
+            ),
+        ]
+
+        with patch("workout_data.hevy_api.urlopen", side_effect=responses):
+            client = HevyClient(api_key="secret")
+            payload = client.iter_workout_events(
+                since="2026-01-01T00:00:00Z",
+                page_size=10,
+            )
+
+        self.assertEqual(payload, [])
+
+    def test_iter_workout_events_normalizes_workouts_shape(self) -> None:
+        responses = [
+            FakeResponse(
+                {
+                    "page": 1,
+                    "page_count": 1,
+                    "workouts": [{"id": "A", "title": "First"}],
+                }
+            ),
+        ]
+
+        with patch("workout_data.hevy_api.urlopen", side_effect=responses):
+            client = HevyClient(api_key="secret")
+            payload = client.iter_workout_events(
+                since="2026-01-01T00:00:00Z",
+                page_size=10,
+            )
+
+        self.assertEqual(
+            payload,
+            [{"type": "updated", "workout": {"id": "A", "title": "First"}}],
+        )
+
 
 class HevySyncRepositoryTest(unittest.TestCase):
     def setUp(self) -> None:

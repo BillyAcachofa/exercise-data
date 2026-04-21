@@ -10,7 +10,12 @@ from pathlib import Path
 from workout_data.config import SCHEMA_PATH, get_db_path
 from workout_data.db import connect, initialize_schema
 from workout_data.fit import FitParseError, parse_fit_run, read_fit_file
-from workout_data.hevy_api import HevyApiError, HevyClient, resolve_api_key
+from workout_data.hevy_api import (
+    HevyApiError,
+    HevyClient,
+    _extract_workout_events,
+    resolve_api_key,
+)
 from workout_data.hevy_text import HevyParseError, parse_workout, to_dict
 from workout_data.queries import exercise_history, list_workouts, workout_summary
 from workout_data.repository import (
@@ -520,11 +525,7 @@ def cmd_hevy_api_list_workout_events(args: argparse.Namespace) -> int:
                 page=args.page,
                 page_size=args.page_size,
             )
-            events = payload.get("events", [])
-            if not isinstance(events, list):
-                raise HevyApiError(
-                    "Unexpected Hevy API response: events was not a list."
-                )
+            events = _extract_workout_events(payload)
     except HevyApiError as exc:
         print(str(exc), file=sys.stderr)
         return 1
