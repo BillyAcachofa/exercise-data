@@ -141,6 +141,48 @@ Inspect one Hevy exercise template by id:
 python3 scripts/workout_data.py hevy-api get-exercise-template 05293BCA
 ```
 
+List Hevy routines and routine folders:
+
+```sh
+python3 scripts/workout_data.py hevy-api list-routines
+python3 scripts/workout_data.py hevy-api list-routine-folders
+```
+
+Create a routine folder:
+
+```sh
+python3 scripts/workout_data.py hevy-api create-routine-folder "Push Pull Legs"
+```
+
+Create a routine from JSON. The input can either be the full API body with a
+top-level `routine` key, or just the routine object shown here:
+
+```json
+{
+  "title": "Upper",
+  "folder_id": null,
+  "notes": "Focus on clean reps.",
+  "exercises": [
+    {
+      "exercise_template_id": "05293BCA",
+      "rest_seconds": 90,
+      "notes": "Stay controlled.",
+      "sets": [
+        {
+          "type": "normal",
+          "weight_kg": 100,
+          "reps": 8
+        }
+      ]
+    }
+  ]
+}
+```
+
+```sh
+python3 scripts/workout_data.py hevy-api create-routine --input upper.json
+```
+
 Override the DB path with `WORKOUT_DATA_DB_PATH=/some/other/path.sqlite3` if
 you want to move storage later without changing the code.
 
@@ -153,7 +195,9 @@ you want to move storage later without changing the code.
 - The live Hevy API docs currently describe `api-key` header auth and endpoints
   including `/v1/user/info`, `/v1/workouts`, `/v1/workouts/count`,
   `/v1/workouts/events`, `/v1/workouts/{workoutId}`,
-  `/v1/exercise_templates`, and `/v1/exercise_templates/{exerciseTemplateId}`.
+  `/v1/exercise_templates`, `/v1/exercise_templates/{exerciseTemplateId}`,
+  `/v1/routines`, `/v1/routines/{routineId}`, `/v1/routine_folders`, and
+  `/v1/routine_folders/{folderId}`.
 - The importer currently implements the v1 text contract in
   `docs/hevy_parser_contract.md`.
 - Hevy API workout sync writes into parallel `hevy_api_*` tables so the older

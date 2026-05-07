@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from workout_data.db import initialize_schema
+from workout_data.cli import _normalize_create_routine_payload
 from workout_data.hevy_api import HevyApiError, HevyClient, resolve_api_key
 from workout_data.repository import (
     get_hevy_last_sync_timestamp,
@@ -255,6 +256,78 @@ class HevyClientTest(unittest.TestCase):
             payload,
             [{"type": "updated", "workout": {"id": "A", "title": "First"}}],
         )
+
+    def test_create_routine_posts_json_body(self) -> None:
+        requests = []
+
+        def fake_urlopen(request, timeout):
+            requests.append((request, timeout))
+            return FakeResponse(
+                {
+                    "id": "routine-1",
+                    "title": "Upper",
+                    "folder_id": None,
+                    "exercises": [],
+                }
+            )
+
+        request_payload = {
+            "routine": {
+                "title": "Upper",
+                "folder_id": None,
+                "notes": "Keep it tidy",
+                "exercises": [
+                    {
+                        "exercise_template_id": "05293BCA",
+                        "rest_seconds": 90,
+                        "sets": [{"type": "normal", "reps": 8, "weight_kg": 100}],
+                    }
+                ],
+            }
+        }
+
+        with patch("workout_data.hevy_api.urlopen", side_effect=fake_urlopen):
+            client = HevyClient(api_key="secret", base_url="https://example.com")
+            payload = client.create_routine(request_payload)
+
+        self.assertEqual(payload["id"], "routine-1")
+        request, timeout = requests[0]
+        self.assertEqual(timeout, 30)
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.full_url, "https://example.com/v1/routines")
+        self.assertEqual(request.get_header("Api-key"), "secret")
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertEqual(json.loads(request.data.decode("utf-8")), request_payload)
+
+
+class HevyRoutinePayloadTest(unittest.TestCase):
+    def test_normalize_wraps_bare_routine_payload(self) -> None:
+        payload = {
+            "title": "Upper",
+            "folder_id": None,
+            "exercises": [
+                {
+                    "exercise_template_id": "05293BCA",
+                    "sets": [{"type": "normal", "reps": 8}],
+                }
+            ],
+        }
+
+        self.assertEqual(
+            _normalize_create_routine_payload(payload),
+            {"routine": payload},
+        )
+
+    def test_normalize_rejects_missing_template_id(self) -> None:
+        with self.assertRaises(ValueError):
+            _normalize_create_routine_payload(
+                {
+                    "routine": {
+                        "title": "Upper",
+                        "exercises": [{"sets": [{"type": "normal"}]}],
+                    }
+                }
+            )
 
 
 class HevySyncRepositoryTest(unittest.TestCase):

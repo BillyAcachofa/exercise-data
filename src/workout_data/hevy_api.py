@@ -160,20 +160,125 @@ class HevyClient:
             path=f"/v1/exercise_templates/{exercise_template_id}",
         )
 
+    def list_routines(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 5,
+    ) -> dict[str, Any]:
+        payload = self.get_json(
+            "/v1/routines",
+            query={"page": page, "pageSize": page_size},
+        )
+        return _expect_object(payload, path="/v1/routines")
+
+    def iter_routines(
+        self,
+        *,
+        start_page: int = 1,
+        page_size: int = 5,
+    ) -> list[dict[str, Any]]:
+        page = start_page
+        items: list[dict[str, Any]] = []
+        while True:
+            payload = self.list_routines(page=page, page_size=page_size)
+            page_items = payload.get("routines")
+            if not isinstance(page_items, list):
+                raise HevyApiError(
+                    "Unexpected Hevy API response for /v1/routines: "
+                    "routines was not a list."
+                )
+            items.extend(_coerce_object_list(page_items, path="/v1/routines"))
+            page_count = payload.get("page_count")
+            if not isinstance(page_count, int) or page >= page_count:
+                break
+            page += 1
+        return items
+
+    def get_routine(self, routine_id: str) -> dict[str, Any]:
+        payload = self.get_json(f"/v1/routines/{routine_id}")
+        return _expect_object(payload, path=f"/v1/routines/{routine_id}")
+
+    def create_routine(self, payload: dict[str, Any]) -> dict[str, Any]:
+        response = self.post_json("/v1/routines", payload)
+        return _expect_object(response, path="/v1/routines")
+
+    def list_routine_folders(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 5,
+    ) -> dict[str, Any]:
+        payload = self.get_json(
+            "/v1/routine_folders",
+            query={"page": page, "pageSize": page_size},
+        )
+        return _expect_object(payload, path="/v1/routine_folders")
+
+    def iter_routine_folders(
+        self,
+        *,
+        start_page: int = 1,
+        page_size: int = 5,
+    ) -> list[dict[str, Any]]:
+        page = start_page
+        items: list[dict[str, Any]] = []
+        while True:
+            payload = self.list_routine_folders(page=page, page_size=page_size)
+            page_items = payload.get("routine_folders")
+            if not isinstance(page_items, list):
+                raise HevyApiError(
+                    "Unexpected Hevy API response for /v1/routine_folders: "
+                    "routine_folders was not a list."
+                )
+            items.extend(_coerce_object_list(page_items, path="/v1/routine_folders"))
+            page_count = payload.get("page_count")
+            if not isinstance(page_count, int) or page >= page_count:
+                break
+            page += 1
+        return items
+
+    def get_routine_folder(self, folder_id: str) -> dict[str, Any]:
+        payload = self.get_json(f"/v1/routine_folders/{folder_id}")
+        return _expect_object(payload, path=f"/v1/routine_folders/{folder_id}")
+
+    def create_routine_folder(self, payload: dict[str, Any]) -> dict[str, Any]:
+        response = self.post_json("/v1/routine_folders", payload)
+        return _expect_object(response, path="/v1/routine_folders")
+
     def get_json(
         self,
         path: str,
         *,
         query: dict[str, Any] | None = None,
     ) -> Any:
+        return self._request_json(path, query=query)
+
+    def post_json(self, path: str, body: dict[str, Any]) -> Any:
+        return self._request_json(path, method="POST", body=body)
+
+    def _request_json(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        query: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+    ) -> Any:
         url = f"{self.base_url.rstrip('/')}{path}"
         if query:
             url = f"{url}?{urlencode(query)}"
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
         request = Request(
             url,
+            data=data,
+            method=method,
             headers={
                 "Accept": "application/json",
                 "api-key": self.api_key,
+                **({"Content-Type": "application/json"} if body is not None else {}),
             },
         )
         try:

@@ -217,6 +217,82 @@ def build_parser() -> argparse.ArgumentParser:
     template.add_argument("--json", action="store_true", help="Print raw JSON")
     template.set_defaults(func=cmd_hevy_api_get_exercise_template)
 
+    routines = hevy_api_subparsers.add_parser(
+        "list-routines",
+        help="List routines from the Hevy API",
+    )
+    routines.add_argument("--page", type=int, default=1, help="Starting page number")
+    routines.add_argument(
+        "--page-size",
+        type=int,
+        default=5,
+        help="Page size to request from Hevy (max 10 in the docs)",
+    )
+    routines.add_argument(
+        "--all",
+        action="store_true",
+        help="Fetch all pages starting from --page",
+    )
+    routines.add_argument("--json", action="store_true", help="Print raw JSON")
+    routines.set_defaults(func=cmd_hevy_api_list_routines)
+
+    routine = hevy_api_subparsers.add_parser(
+        "get-routine",
+        help="Show one routine by its Hevy routine id",
+    )
+    routine.add_argument("routine_id")
+    routine.add_argument("--json", action="store_true", help="Print raw JSON")
+    routine.set_defaults(func=cmd_hevy_api_get_routine)
+
+    create_routine = hevy_api_subparsers.add_parser(
+        "create-routine",
+        help="Create a Hevy routine from a JSON file or stdin",
+    )
+    create_routine_source = create_routine.add_mutually_exclusive_group(required=True)
+    create_routine_source.add_argument("--input", help="Path to a JSON payload")
+    create_routine_source.add_argument(
+        "--stdin",
+        action="store_true",
+        help="Read the JSON payload from stdin",
+    )
+    create_routine.add_argument("--json", action="store_true", help="Print raw JSON")
+    create_routine.set_defaults(func=cmd_hevy_api_create_routine)
+
+    routine_folders = hevy_api_subparsers.add_parser(
+        "list-routine-folders",
+        help="List routine folders from the Hevy API",
+    )
+    routine_folders.add_argument("--page", type=int, default=1, help="Starting page number")
+    routine_folders.add_argument(
+        "--page-size",
+        type=int,
+        default=5,
+        help="Page size to request from Hevy (max 10 in the docs)",
+    )
+    routine_folders.add_argument(
+        "--all",
+        action="store_true",
+        help="Fetch all pages starting from --page",
+    )
+    routine_folders.add_argument("--json", action="store_true", help="Print raw JSON")
+    routine_folders.set_defaults(func=cmd_hevy_api_list_routine_folders)
+
+    routine_folder = hevy_api_subparsers.add_parser(
+        "get-routine-folder",
+        help="Show one routine folder by id",
+    )
+    routine_folder.add_argument("folder_id")
+    routine_folder.add_argument("--json", action="store_true", help="Print raw JSON")
+    routine_folder.set_defaults(func=cmd_hevy_api_get_routine_folder)
+
+    create_routine_folder = hevy_api_subparsers.add_parser(
+        "create-routine-folder",
+        help="Create a Hevy routine folder",
+    )
+    create_routine_folder.add_argument("title", help="Folder title")
+    create_routine_folder.add_argument("--json", action="store_true", help="Print raw JSON")
+    create_routine_folder.set_defaults(func=cmd_hevy_api_create_routine_folder)
+
     return parser
 
 
@@ -695,6 +771,185 @@ def cmd_hevy_api_get_exercise_template(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_hevy_api_list_routines(args: argparse.Namespace) -> int:
+    try:
+        client = _build_hevy_client(args)
+        if args.all:
+            routines = client.iter_routines(
+                start_page=args.page,
+                page_size=args.page_size,
+            )
+            payload: dict[str, object] = {
+                "page": args.page,
+                "page_count": None,
+                "routines": routines,
+            }
+        else:
+            payload = client.list_routines(page=args.page, page_size=args.page_size)
+            routines = payload.get("routines", [])
+            if not isinstance(routines, list):
+                raise HevyApiError(
+                    "Unexpected Hevy API response: routines was not a list."
+                )
+    except HevyApiError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    page = payload.get("page", args.page)
+    page_count = payload.get("page_count")
+    print(f"page={page} page_count={page_count} routines={len(routines)}")
+    for routine in routines:
+        if not isinstance(routine, dict):
+            continue
+        exercises = routine.get("exercises")
+        exercise_count = len(exercises) if isinstance(exercises, list) else 0
+        print(
+            f"{routine.get('id', '<unknown>')} | "
+            f"{routine.get('title', '<untitled>')} | "
+            f"folder_id={routine.get('folder_id', '-')}"
+            f" | exercises={exercise_count}"
+        )
+    return 0
+
+
+def cmd_hevy_api_get_routine(args: argparse.Namespace) -> int:
+    try:
+        client = _build_hevy_client(args)
+        payload = client.get_routine(args.routine_id)
+    except HevyApiError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    routine = payload.get("routine", payload)
+    if not isinstance(routine, dict):
+        routine = payload
+    exercises = routine.get("exercises")
+    exercise_count = len(exercises) if isinstance(exercises, list) else 0
+    print(
+        f"{routine.get('id', '<unknown>')} | "
+        f"{routine.get('title', '<untitled>')} | "
+        f"folder_id={routine.get('folder_id', '-')} | exercises={exercise_count}"
+    )
+    return 0
+
+
+def cmd_hevy_api_create_routine(args: argparse.Namespace) -> int:
+    try:
+        raw_payload = _read_json_input(args.input, args.stdin)
+        request_payload = _normalize_create_routine_payload(raw_payload)
+        client = _build_hevy_client(args)
+        payload = client.create_routine(request_payload)
+    except (HevyApiError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    routine = payload.get("routine", payload)
+    if not isinstance(routine, dict):
+        routine = payload
+    exercises = routine.get("exercises")
+    exercise_count = len(exercises) if isinstance(exercises, list) else 0
+    print(
+        f"created | {routine.get('id', '<unknown>')} | "
+        f"{routine.get('title', '<untitled>')} | "
+        f"folder_id={routine.get('folder_id', '-')} | exercises={exercise_count}"
+    )
+    return 0
+
+
+def cmd_hevy_api_list_routine_folders(args: argparse.Namespace) -> int:
+    try:
+        client = _build_hevy_client(args)
+        if args.all:
+            folders = client.iter_routine_folders(
+                start_page=args.page,
+                page_size=args.page_size,
+            )
+            payload: dict[str, object] = {
+                "page": args.page,
+                "page_count": None,
+                "routine_folders": folders,
+            }
+        else:
+            payload = client.list_routine_folders(page=args.page, page_size=args.page_size)
+            folders = payload.get("routine_folders", [])
+            if not isinstance(folders, list):
+                raise HevyApiError(
+                    "Unexpected Hevy API response: routine_folders was not a list."
+                )
+    except HevyApiError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    page = payload.get("page", args.page)
+    page_count = payload.get("page_count")
+    print(f"page={page} page_count={page_count} routine_folders={len(folders)}")
+    for folder in folders:
+        if not isinstance(folder, dict):
+            continue
+        print(
+            f"{folder.get('id', '<unknown>')} | "
+            f"index={folder.get('index', '-')} | "
+            f"{folder.get('title', '<untitled>')}"
+        )
+    return 0
+
+
+def cmd_hevy_api_get_routine_folder(args: argparse.Namespace) -> int:
+    try:
+        client = _build_hevy_client(args)
+        payload = client.get_routine_folder(args.folder_id)
+    except HevyApiError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(
+        f"{payload.get('id', '<unknown>')} | "
+        f"index={payload.get('index', '-')} | {payload.get('title', '<untitled>')}"
+    )
+    return 0
+
+
+def cmd_hevy_api_create_routine_folder(args: argparse.Namespace) -> int:
+    try:
+        client = _build_hevy_client(args)
+        payload = client.create_routine_folder(
+            {"routine_folder": {"title": args.title}}
+        )
+    except HevyApiError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(
+        f"created | {payload.get('id', '<unknown>')} | "
+        f"index={payload.get('index', '-')} | {payload.get('title', '<untitled>')}"
+    )
+    return 0
+
+
 def _read_input(input_path: str | None, read_stdin: bool) -> str:
     if input_path:
         return Path(input_path).read_text(encoding="utf-8")
@@ -716,6 +971,53 @@ def _read_fit_input(
         filename = Path(urlparse(url).path).name or None
         return payload, "fit_url", url, filename
     raise ValueError("Either an input path or URL is required")
+
+
+def _read_json_input(input_path: str | None, read_stdin: bool) -> dict[str, object]:
+    raw_text = _read_input(input_path, read_stdin)
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON payload: {exc.msg}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("JSON payload must be an object.")
+    return payload
+
+
+def _normalize_create_routine_payload(
+    payload: dict[str, object],
+) -> dict[str, object]:
+    routine_payload = payload.get("routine", payload)
+    if not isinstance(routine_payload, dict):
+        raise ValueError("Routine payload must be an object.")
+    title = routine_payload.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("Routine payload requires a non-empty title.")
+    exercises = routine_payload.get("exercises")
+    if not isinstance(exercises, list) or not exercises:
+        raise ValueError("Routine payload requires a non-empty exercises list.")
+    for exercise_index, exercise in enumerate(exercises):
+        if not isinstance(exercise, dict):
+            raise ValueError(f"Exercise {exercise_index} must be an object.")
+        template_id = exercise.get("exercise_template_id")
+        if not isinstance(template_id, str) or not template_id.strip():
+            raise ValueError(
+                f"Exercise {exercise_index} requires exercise_template_id."
+            )
+        sets = exercise.get("sets")
+        if not isinstance(sets, list) or not sets:
+            raise ValueError(f"Exercise {exercise_index} requires a non-empty sets list.")
+        for set_index, set_payload in enumerate(sets):
+            if not isinstance(set_payload, dict):
+                raise ValueError(
+                    f"Exercise {exercise_index} set {set_index} must be an object."
+                )
+            set_type = set_payload.get("type")
+            if not isinstance(set_type, str) or not set_type.strip():
+                raise ValueError(
+                    f"Exercise {exercise_index} set {set_index} requires type."
+                )
+    return {"routine": routine_payload}
 
 
 def _build_hevy_client(args: argparse.Namespace) -> HevyClient:
