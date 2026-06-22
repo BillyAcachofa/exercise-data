@@ -1,7 +1,7 @@
 # Workout Data
 
-Local SQLite tooling for importing and querying Hevy workout exports and FIT
-run files.
+Tooling for importing and querying Hevy workout exports and FIT run files,
+with a local SQLite cache plus direct write paths into `exercise-tracker`.
 
 The tracked repo holds schema, importer code, and docs. The live database file
 is kept outside the repo at `/workspace/data/workout-data/workouts.sqlite3` by
@@ -14,6 +14,7 @@ or bind-mounted elsewhere.
 - Hevy text parser contract: `docs/hevy_parser_contract.md`
 - CLI entrypoint: `python3 scripts/workout_data.py ...`
 - Default database path: `/workspace/data/workout-data/workouts.sqlite3`
+- Default tracker URL: `https://exercise-tracker.int.alcachofa.faith`
 - Python dependencies: `python3 -m pip install -r requirements.txt`
 
 ## Quick start
@@ -36,6 +37,12 @@ Read from stdin instead of a file:
 pbpaste | python3 scripts/workout_data.py import-hevy-text --stdin
 ```
 
+Import a Hevy text export straight into `exercise-tracker`:
+
+```sh
+pbpaste | python3 scripts/workout_data.py exercise-tracker import-hevy-text --stdin
+```
+
 Import a FIT run from a local file:
 
 ```sh
@@ -46,6 +53,12 @@ Import a FIT run directly from a URL:
 
 ```sh
 python3 scripts/workout_data.py import-fit --url https://example.com/run.fit
+```
+
+Import a FIT run straight into `exercise-tracker`:
+
+```sh
+python3 scripts/workout_data.py exercise-tracker import-fit --url https://example.com/run.fit
 ```
 
 Runs shorter than `250m` are skipped as likely accidental Runmeter noise and are not written to the database.
@@ -105,13 +118,16 @@ List workout events since a timestamp:
 python3 scripts/workout_data.py hevy-api list-workout-events --since 2026-01-01T00:00:00Z
 ```
 
-Run a full Hevy workout-history sync into the new API-backed tables:
+Run a full Hevy workout-history sync. This refreshes the local `hevy_api_*`
+cache tables and reconciles the resulting Hevy workouts into `exercise-tracker`:
 
 ```sh
 python3 scripts/workout_data.py hevy-api sync-workouts --full --page-size 10
 ```
 
-Run an incremental sync. If a prior sync exists, it uses the stored cursor; otherwise it falls back to a full sync:
+Run an incremental sync. If a prior sync exists, it uses the stored cursor;
+otherwise it falls back to a full sync. The cursor only advances after the
+tracker write succeeds:
 
 ```sh
 python3 scripts/workout_data.py hevy-api sync-workouts --page-size 10
@@ -121,6 +137,25 @@ Force an incremental sync from a specific timestamp:
 
 ```sh
 python3 scripts/workout_data.py hevy-api sync-workouts --since 2026-01-01T00:00:00Z --page-size 10
+```
+
+If you need a local-cache-only run while debugging, skip the tracker write:
+
+```sh
+python3 scripts/workout_data.py hevy-api sync-workouts --page-size 10 --skip-tracker-sync
+```
+
+Run the one-time bulk migration from the local cache into an empty
+`exercise-tracker` instance and verify the created rows:
+
+```sh
+python3 scripts/workout_data.py exercise-tracker migrate-local-data --verify --json
+```
+
+Verify the current local cache still matches the live tracker:
+
+```sh
+python3 scripts/workout_data.py exercise-tracker verify-local-data --json
 ```
 
 List the first page of Hevy exercise templates:
@@ -202,6 +237,11 @@ you want to move storage later without changing the code.
   `docs/hevy_parser_contract.md`.
 - Hevy API workout sync writes into parallel `hevy_api_*` tables so the older
   text-import tables can be kept for verification and dropped later.
+- The local SQLite database is now best treated as cache and verification state;
+  `exercise-tracker` is the intended long-term system of record.
+- The default Hevy API sync path now writes to `exercise-tracker` as part of the
+  same CLI command; if the tracker write fails, the local incremental cursor is
+  intentionally left unadvanced so the next run can replay safely.
 - FIT v1 stores one run plus ordered GPS points, prioritising route, distance,
   and timestamps rather than laps or sensor metrics.
 - JSON import is not implemented yet because there is no locked sample format in

@@ -7,7 +7,11 @@ from urllib.parse import urlparse
 from urllib.request import urlopen
 from pathlib import Path
 
-from workout_data.config import SCHEMA_PATH, get_db_path
+from workout_data.config import (
+    SCHEMA_PATH,
+    get_db_path,
+    get_exercise_tracker_url,
+)
 from workout_data.db import connect, initialize_schema
 from workout_data.fit import FitParseError, parse_fit_run, read_fit_file
 from workout_data.hevy_api import (
@@ -24,6 +28,15 @@ from workout_data.repository import (
     import_hevy_text,
     sync_hevy_workout_events,
     sync_hevy_workouts,
+    update_hevy_sync_state,
+)
+from workout_data.tracker_api import ExerciseTrackerApiError, ExerciseTrackerClient
+from workout_data.tracker_sync import migrate_local_data
+from workout_data.tracker_sync import (
+    build_tracker_run_from_parsed_fit,
+    build_tracker_workout_from_hevy_text,
+    sync_hevy_tracker_for_sync_run,
+    verify_local_data,
 )
 
 MIN_FIT_RUN_DISTANCE_M = 250.0
@@ -187,6 +200,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=5,
         help="Page size to request from Hevy (max 10 in the docs)",
     )
+    sync_workouts.add_argument(
+        "--skip-tracker-sync",
+        action="store_true",
+        help="Only update the local Hevy cache tables and do not write to exercise-tracker",
+    )
+    sync_workouts.add_argument(
+        "--skip-tracker-verify",
+        action="store_true",
+        help="Skip read-back verification for changed tracker workouts and deletions",
+    )
+    sync_workouts.add_argument(
+        "--tracker-url",
+        help=(
+            "exercise-tracker base URL override for Hevy sync; otherwise read "
+            "WORKOUT_DATA_EXERCISE_TRACKER_URL or use the default URL"
+        ),
+    )
     sync_workouts.add_argument("--json", action="store_true", help="Print raw JSON")
     sync_workouts.set_defaults(func=cmd_hevy_api_sync_workouts)
 
@@ -292,6 +322,72 @@ def build_parser() -> argparse.ArgumentParser:
     create_routine_folder.add_argument("title", help="Folder title")
     create_routine_folder.add_argument("--json", action="store_true", help="Print raw JSON")
     create_routine_folder.set_defaults(func=cmd_hevy_api_create_routine_folder)
+
+    exercise_tracker = subparsers.add_parser(
+        "exercise-tracker",
+        help="Migrate local exercise data into the exercise-tracker service",
+    )
+    exercise_tracker.add_argument(
+        "--base-url",
+        help=(
+            "exercise-tracker base URL override; otherwise read "
+            "WORKOUT_DATA_EXERCISE_TRACKER_URL or use the default live URL"
+        ),
+    )
+    exercise_tracker_subparsers = exercise_tracker.add_subparsers(
+        dest="exercise_tracker_command",
+        required=True,
+    )
+
+    migrate_tracker = exercise_tracker_subparsers.add_parser(
+        "migrate-local-data",
+        help=(
+            "Post local Hevy API workouts and FIT runs into an empty "
+            "exercise-tracker instance and optionally verify them"
+        ),
+    )
+    migrate_tracker.add_argument(
+        "--verify",
+        action="store_true",
+        help="Read back the created tracker rows and compare them to local data",
+    )
+    migrate_tracker.add_argument("--json", action="store_true", help="Print raw JSON")
+    migrate_tracker.set_defaults(func=cmd_exercise_tracker_migrate_local_data)
+
+    verify_tracker = exercise_tracker_subparsers.add_parser(
+        "verify-local-data",
+        help="Compare local Hevy API workouts and FIT runs against exercise-tracker",
+    )
+    verify_tracker.add_argument("--json", action="store_true", help="Print raw JSON")
+    verify_tracker.set_defaults(func=cmd_exercise_tracker_verify_local_data)
+
+    tracker_import_text = exercise_tracker_subparsers.add_parser(
+        "import-hevy-text",
+        help="Parse a Hevy text export and write it directly to exercise-tracker",
+    )
+    tracker_text_source = tracker_import_text.add_mutually_exclusive_group(required=True)
+    tracker_text_source.add_argument("--input", help="Path to a text file to import")
+    tracker_text_source.add_argument(
+        "--stdin",
+        action="store_true",
+        help="Read the Hevy export text from stdin",
+    )
+    tracker_import_text.add_argument(
+        "--json", action="store_true", help="Print raw JSON"
+    )
+    tracker_import_text.set_defaults(func=cmd_exercise_tracker_import_hevy_text)
+
+    tracker_import_fit = exercise_tracker_subparsers.add_parser(
+        "import-fit",
+        help="Parse a FIT run and write it directly to exercise-tracker",
+    )
+    tracker_fit_source = tracker_import_fit.add_mutually_exclusive_group(required=True)
+    tracker_fit_source.add_argument("--input", help="Path to a FIT file to import")
+    tracker_fit_source.add_argument("--url", help="URL of a FIT file to import")
+    tracker_import_fit.add_argument(
+        "--json", action="store_true", help="Print raw JSON"
+    )
+    tracker_import_fit.set_defaults(func=cmd_exercise_tracker_import_fit)
 
     return parser
 
@@ -642,12 +738,14 @@ def cmd_hevy_api_sync_workouts(args: argparse.Namespace) -> int:
         with connect(db_path) as conn:
             initialize_schema(conn, SCHEMA_PATH.read_text(encoding="utf-8"))
             since = args.since
+            update_state = args.skip_tracker_sync
             if args.full:
                 workouts = client.iter_workouts(page_size=args.page_size)
                 result = sync_hevy_workouts(
                     conn,
                     workouts=workouts,
                     mode="full",
+                    update_state=update_state,
                 )
             else:
                 effective_since = since or get_hevy_last_sync_timestamp(conn)
@@ -660,6 +758,7 @@ def cmd_hevy_api_sync_workouts(args: argparse.Namespace) -> int:
                         conn,
                         events=events,
                         since=effective_since,
+                        update_state=update_state,
                     )
                 else:
                     workouts = client.iter_workouts(page_size=args.page_size)
@@ -667,8 +766,30 @@ def cmd_hevy_api_sync_workouts(args: argparse.Namespace) -> int:
                         conn,
                         workouts=workouts,
                         mode="full",
+                        update_state=update_state,
                     )
+            tracker_result = None
+            if not args.skip_tracker_sync:
+                tracker_client = ExerciseTrackerClient(
+                    base_url=get_exercise_tracker_url(args.tracker_url)
+                )
+                tracker_result = sync_hevy_tracker_for_sync_run(
+                    conn,
+                    tracker_client,
+                    sync_run_id=result.sync_run_id,
+                    mode=result.mode,
+                    verify=not args.skip_tracker_verify,
+                )
+                update_hevy_sync_state(
+                    conn,
+                    mode=result.mode,
+                    completed_at=result.completed_at,
+                    since=result.since,
+                )
     except (HevyApiError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except ExerciseTrackerApiError as exc:
         print(str(exc), file=sys.stderr)
         return 1
 
@@ -682,6 +803,8 @@ def cmd_hevy_api_sync_workouts(args: argparse.Namespace) -> int:
         "since": result.since,
         "completed_at": result.completed_at,
     }
+    if tracker_result is not None:
+        payload["tracker_sync"] = tracker_result
     if args.json:
         print(json.dumps(payload, indent=2))
         return 0
@@ -947,6 +1070,139 @@ def cmd_hevy_api_create_routine_folder(args: argparse.Namespace) -> int:
         f"created | {payload.get('id', '<unknown>')} | "
         f"index={payload.get('index', '-')} | {payload.get('title', '<untitled>')}"
     )
+    return 0
+
+
+def cmd_exercise_tracker_migrate_local_data(args: argparse.Namespace) -> int:
+    db_path = get_db_path(args.db)
+    client = ExerciseTrackerClient(
+        base_url=get_exercise_tracker_url(args.base_url)
+    )
+    try:
+        with connect(db_path) as conn:
+            initialize_schema(conn, SCHEMA_PATH.read_text(encoding="utf-8"))
+            payload = migrate_local_data(
+                conn,
+                client,
+                verify=args.verify,
+            )
+    except (ExerciseTrackerApiError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    payload["db_path"] = str(db_path)
+    payload["base_url"] = client.base_url
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def cmd_exercise_tracker_verify_local_data(args: argparse.Namespace) -> int:
+    try:
+        client = ExerciseTrackerClient(
+            base_url=get_exercise_tracker_url(args.base_url)
+        )
+        db_path = get_db_path(args.db)
+        with connect(db_path) as conn:
+            initialize_schema(conn, SCHEMA_PATH.read_text(encoding="utf-8"))
+            payload = verify_local_data(conn, client)
+    except (ExerciseTrackerApiError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    payload["db_path"] = str(db_path)
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def cmd_exercise_tracker_import_hevy_text(args: argparse.Namespace) -> int:
+    raw_text = _read_input(args.input, args.stdin)
+    try:
+        parsed = parse_workout(raw_text)
+        payload = build_tracker_workout_from_hevy_text(raw_text, parsed)
+        client = ExerciseTrackerClient(
+            base_url=get_exercise_tracker_url(args.base_url)
+        )
+        created = client.create_workout(payload)
+    except (ExerciseTrackerApiError, HevyParseError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    response_payload = {
+        "status": "imported",
+        "base_url": client.base_url,
+        "workout_id": created["id"],
+        "title": parsed.title,
+        "started_at": parsed.started_at,
+        "exercise_count": len(parsed.exercises),
+    }
+    if args.json:
+        print(json.dumps(response_payload, indent=2))
+        return 0
+
+    print(json.dumps(response_payload, indent=2))
+    return 0
+
+
+def cmd_exercise_tracker_import_fit(args: argparse.Namespace) -> int:
+    raw_bytes, source, source_url, filename = _read_fit_input(args.input, args.url)
+    try:
+        parsed = parse_fit_run(
+            raw_bytes,
+            source=source,
+            source_url=source_url,
+            filename=filename,
+        )
+    except FitParseError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    if parsed.distance_m < MIN_FIT_RUN_DISTANCE_M:
+        payload = {
+            "status": "skipped_short_run",
+            "title": parsed.title,
+            "started_at": parsed.started_at,
+            "distance_m": parsed.distance_m,
+            "min_distance_m": MIN_FIT_RUN_DISTANCE_M,
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    try:
+        payload = build_tracker_run_from_parsed_fit(raw_bytes, parsed)
+        client = ExerciseTrackerClient(
+            base_url=get_exercise_tracker_url(args.base_url)
+        )
+        created = client.create_run(payload)
+    except (ExerciseTrackerApiError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+    response_payload = {
+        "status": "imported",
+        "base_url": client.base_url,
+        "run_id": created["id"],
+        "title": parsed.title,
+        "sport": parsed.sport,
+        "sub_sport": parsed.sub_sport,
+        "started_at": parsed.started_at,
+        "ended_at": parsed.ended_at,
+        "duration_seconds": parsed.duration_seconds,
+        "distance_m": parsed.distance_m,
+        "point_count": len(parsed.points),
+    }
+    if args.json:
+        print(json.dumps(response_payload, indent=2))
+        return 0
+
+    print(json.dumps(response_payload, indent=2))
     return 0
 
 

@@ -410,6 +410,17 @@ class HevySyncRepositoryTest(unittest.TestCase):
         ).fetchone()
         self.assertEqual(tombstone["deleted_at"], "2026-04-14T09:00:00Z")
 
+    def test_event_sync_can_skip_state_update(self) -> None:
+        result = sync_hevy_workout_events(
+            self.conn,
+            events=[],
+            since="2026-04-14T07:00:00Z",
+            update_state=False,
+        )
+
+        self.assertEqual(result.mode, "events")
+        self.assertIsNone(get_hevy_last_sync_timestamp(self.conn))
+
 
 def _sample_workout(
     *,

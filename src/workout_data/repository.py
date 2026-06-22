@@ -241,6 +241,7 @@ def sync_hevy_workouts(
     workouts: list[dict[str, object]],
     mode: str,
     since: str | None = None,
+    update_state: bool = True,
 ) -> HevyWorkoutSyncResult:
     started_at = _utc_now_iso()
     with conn:
@@ -271,12 +272,13 @@ def sync_hevy_workouts(
             """,
             (completed_at, imported, sync_run_id),
         )
-        _update_hevy_sync_state(
-            conn,
-            mode=mode,
-            completed_at=completed_at,
-            since=since,
-        )
+        if update_state:
+            update_hevy_sync_state(
+                conn,
+                mode=mode,
+                completed_at=completed_at,
+                since=since,
+            )
 
     return HevyWorkoutSyncResult(
         sync_run_id=sync_run_id,
@@ -293,6 +295,7 @@ def sync_hevy_workout_events(
     *,
     events: list[dict[str, object]],
     since: str,
+    update_state: bool = True,
 ) -> HevyWorkoutSyncResult:
     started_at = _utc_now_iso()
     with conn:
@@ -346,12 +349,13 @@ def sync_hevy_workout_events(
             """,
             (completed_at, imported, deleted, sync_run_id),
         )
-        _update_hevy_sync_state(
-            conn,
-            mode="events",
-            completed_at=completed_at,
-            since=since,
-        )
+        if update_state:
+            update_hevy_sync_state(
+                conn,
+                mode="events",
+                completed_at=completed_at,
+                since=since,
+            )
 
     return HevyWorkoutSyncResult(
         sync_run_id=sync_run_id,
@@ -565,7 +569,7 @@ def _record_deleted_hevy_workout(
     )
 
 
-def _update_hevy_sync_state(
+def update_hevy_sync_state(
     conn: sqlite3.Connection,
     *,
     mode: str,
